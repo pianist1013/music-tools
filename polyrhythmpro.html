@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>複合節奏視覺節拍器</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            background-color: #121212;
+            color: #ffffff;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+        /* 解鎖音效的全螢幕覆蓋層 */
+        #unlockOverlay {
+            position: fixed;
+            top: 0; left: 0; width: 100vw; height: 100vh;
+            background-color: rgba(0, 0, 0, 0.9);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 9999;
+            flex-direction: column;
+        }
+        #unlockBtn {
+            padding: 20px 40px;
+            font-size: 1.5rem;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(76, 175, 80, 0.5);
+        }
+        #app {
+            display: none; /* 解鎖前先隱藏 */
+            width: 100%;
+            max-width: 400px;
+            text-align: center;
+        }
+        canvas {
+            background-color: #1e1e1e;
+            border-radius: 50%;
+            margin: 20px auto;
+            display: block;
+        }
+        .panel {
+            background: #2a2a2a;
+            padding: 20px;
+            border-radius: 12px;
+            margin-top: 10px;
+        }
+        .row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+        button, select, input[type="range"] {
+            padding: 10px;
+            border-radius: 8px;
+            border: none;
+            font-size: 1rem;
+        }
+        .play-btn {
+            width: 100%;
+            background-color: #2196F3;
+            color: white;
+            font-weight: bold;
+            font-size: 1.2rem;
+        }
+        .play-btn.active { background-color: #f44336; }
+        .legend { font-size: 0.9rem; margin-bottom: 15px; }
+        .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
+        .dot-high { background-color: #00bcd4; }
+        .dot-low { background-color: #ff9800; }
+    </style>
+</head>
+<body>
+
+<div id="unlockOverlay">
+    <h2 style="color: white; margin-bottom: 20px;">需要授權音效</h2>
+    <button id="unlockBtn">點擊進入模擬器</button>
+</div>
+
+<div id="app">
+    <h2>節奏視覺節拍器</h2>
+    
+    <div class="legend">
+        <span><span class="dot dot-high"></span> 外圈 (高音)</span> &nbsp;&nbsp;
+        <span><span class="dot dot-low"></span> 內圈 (低音)</span>
+    </div>
+
+    <canvas id="stage" width="300" height="300"></canvas>
+
+    <div class="panel">
+        <div class="row">
+            <label>模式:</label>
+            <select id="modeSelect">
+                <option value="4,3">4 對 3 (4 vs 3)</option>
+                <option value="2,3">2 對 3 (2 vs 3)</option>
+            </select>
+        </div>
+        
+        <div class="row">
+            <label><input type="checkbox" id="muteHigh"> 靜音外圈</label>
+            <label><input type="checkbox" id="muteLow"> 靜音內圈</label>
+        </div>
+
+        <div class="row">
+            <label>速度: <span id="bpmDisplay">60</span></label>
+            <input type="range" id="bpmInput" min="30" max="120" value="60" style="flex: 1; margin-left: 10px;">
+        </div>
+
+        <button id="playBtn" class="play-btn">播放 (Play)</button>
+    </div>
+</div>
+
+<script>
+    // --- 系統變數 ---
+    let audioCtx;
+    let isPlaying = false;
+    let p1 = 4; // 外圈拍數
+    let p2 = 3; // 內圈拍數
+    let nextNoteTime = 0;
+    let currentAngle = 0;
+    let timerID;
+
+    // --- UI 元素 ---
+    const unlockBtn = document.getElementById('unlockBtn');
+    const unlockOverlay = document.getElementById('unlockOverlay');
+    const app = document.getElementById('app');
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+    const playBtn = document.getElementById('playBtn');
+    const modeSelect = document.getElementById('modeSelect');
+    const bpmInput = document.getElementById('bpmInput');
+    const bpmDisplay = document.getElementById('bpmDisplay');
+    const muteHigh = document.getElementById('muteHigh');
+    const muteLow = document.getElementById('muteLow');
+
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+    const rOuter = 120;
+    const rInner = 80;
+
+    // --- 音效解鎖與初始化 ---
+    unlockBtn.addEventListener('click', () => {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContext();
+        
+        // 發出一個極短的無聲音頻來強制解鎖手機音訊限制
+        const osc = audioCtx.createOscillator();
+        osc.connect(audioCtx.destination);
+        osc.start(0);
+        osc.stop(0.01);
+
+        unlockOverlay.style.display = 'none';
+        app.style.display = 'block';
+        draw(0); // 繪製初始畫面
+    });
+
+    // --- 發聲引擎 ---
+    function playBeep(freq, type) {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        
+        osc.type = type;
+        osc.frequency.value = freq;
+        
+        // 短促打擊音效包絡
+        gain.gain.setValueAtTime(0.8, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+        
+        osc.start(audioCtx.currentTime);
+        osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    // --- 視覺渲染 ---
+    function draw(progress) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 畫軌道
+        ctx.beginPath(); ctx.arc(cx, cy, rOuter, 0, Math.PI * 2); ctx.strokeStyle = '#444'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy, rInner, 0, Math.PI * 2); ctx.stroke();
+
+        // 畫外圈節點 (p1)
+        for (let i = 0; i < p1; i++) {
+            let angle = (i / p1) * Math.PI * 2 - Math.PI / 2;
+            ctx.beginPath();
+            ctx.arc(cx + Math.cos(angle) * rOuter, cy + Math.sin(angle) * rOuter, 8, 0, Math.PI * 2);
+            ctx.fillStyle = muteHigh.checked ? '#555' : '#00bcd4';
+            ctx.fill();
+        }
+
+        // 畫內圈節點 (p2)
+        for (let i = 0; i < p2; i++) {
+            let angle = (i / p2) * Math.PI * 2 - Math.PI / 2;
+            ctx.beginPath();
+            ctx.arc(cx + Math.cos(angle) * rInner, cy + Math.sin(angle) * rInner, 8, 0, Math.PI * 2);
+            ctx.fillStyle = muteLow.checked ? '#555' : '#ff9800';
+            ctx.fill();
+        }
+
+        // 畫掃描線
+        let scanAngle = progress * Math.PI * 2 - Math.PI / 2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(scanAngle) * (rOuter + 15), cy + Math.sin(scanAngle) * (rOuter + 15));
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+
+    // --- 核心邏輯：獨立追蹤兩個聲部的時間 ---
+    let lastP1 = -1;
+    let lastP2 = -1;
+
+    function loop() {
+        if (!isPlaying) return;
+
+        let currentTime = audioCtx.currentTime;
+        let elapsed = currentTime - nextNoteTime; // 從按下播放開始的時間
+        
+        let bpm = parseInt(bpmInput.value);
+        let base = Math.max(p1, p2);
+        let cycleTime = (60 / bpm) * base; // 一圈的總秒數
+
+        let progress = (elapsed % cycleTime) / cycleTime;
+        
+        // 計算目前落在哪個區間
+        let currentP1 = Math.floor(progress * p1);
+        let currentP2 = Math.floor(progress * p2);
+
+        // 如果跨越了外圈的節點
+        if (currentP1 !== lastP1) {
+            if (!muteHigh.checked) playBeep(880, 'sine'); // 高音
+            lastP1 = currentP1;
+        }
+
+        // 如果跨越了內圈的節點
+        if (currentP2 !== lastP2) {
+            if (!muteLow.checked) playBeep(440, 'triangle'); // 低音
+            lastP2 = currentP2;
+        }
+
+        draw(progress);
+        timerID = requestAnimationFrame(loop);
+    }
+
+    // --- 互動監聽 ---
+    playBtn.addEventListener('click', () => {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        
+        isPlaying = !isPlaying;
+        if (isPlaying) {
+            playBtn.textContent = '暫停 (Pause)';
+            playBtn.classList.add('active');
+            nextNoteTime = audioCtx.currentTime; // 重置起點
+            lastP1 = -1;
+            lastP2 = -1;
+            loop();
+        } else {
+            playBtn.textContent = '播放 (Play)';
+            playBtn.classList.remove('active');
+            cancelAnimationFrame(timerID);
+            draw(0);
+        }
+    });
+
+    modeSelect.addEventListener('change', (e) => {
+        let vals = e.target.value.split(',');
+        p1 = parseInt(vals[0]);
+        p2 = parseInt(vals[1]);
+        if (!isPlaying) draw(0);
+        lastP1 = -1; lastP2 = -1;
+    });
+
+    bpmInput.addEventListener('input', (e) => {
+        bpmDisplay.textContent = e.target.value;
+    });
+
+    muteHigh.addEventListener('change', () => { if (!isPlaying) draw(0); });
+    muteLow.addEventListener('change', () => { if (!isPlaying) draw(0); });
+
+</script>
+
+</body>
+</html>
